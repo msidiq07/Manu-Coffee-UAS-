@@ -1,0 +1,62 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {createServer} from '../server/index.js';
+test('admin-only barista management, password reset, session revocation and persistence',async()=>{
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'manu-users-')),dbFile=path.join(dir,'database.json');
+ let server,base;
+ const start=async()=>{server=createServer({dbFile});await new Promise(r=>server.listen(0,'127.0.0.1',r));base='http://127.0.0.1:'+server.address().port};
+ const stop=async()=>{await new Promise(r=>server.close(r));server=null};
+ const call=async(route,body={},token)=>{const r=await fetch(base+'/api/'+route,{method:'POST',headers:{'Content-Type':'application/json',...(token?{Authorization:'Bearer '+token}:{})},body:JSON.stringify(body)});return {status:r.status,...await r.json()}};
+ const login=(email,password='ManuDemo123!')=>call('auth/login',{email,password});
+ const action=(token,body)=>call('functions',{name:'staff-users',body},token);
+ const profile=token=>call('query',{table:'profiles',op:'select',one:true},token);
+ try{
+  await start();
+  // Mimic v5.4 database fields before migration.
+  await stop();
+  const old=JSON.parse(fs.readFileSync(dbFile,'utf8'));for(const u of old.users){delete u.active;delete u.name;delete u.last_login_at}
+  fs.writeFileSync(dbFile,JSON.stringify(old));await start();
+  const admin=(await login('admin@manu.demo')).data.token;
+  const user=(await login('pelanggan@manu.demo')).data.token;
+  const barista=(await login('barista@manu.demo')).data.token;
+  const initial=(await action(admin,{action:'list'})).data.users;assert.equal(initial.length,1);assert.equal(initial[0].active,true);assert.ok(initial[0].last_login_at);assert.equal(initial[0].role,'barista');assert.ok(!Object.hasOwn(initial[0],'password_hash'));
+  assert.equal((await action(user,{action:'list'})).status,403);
+  assert.equal((await action(barista,{action:'set-active',id:initial[0].id,active:false})).status,403);
+  const created=await action(admin,{action:'create',name:'Barista Uji',email:'uji@example.com',password:'BaristaUji123!',role:'admin'});
+  assert.equal(created.status,200);const id=created.data.user.id;assert.equal(created.data.user.role,'barista');
+  assert.equal((await action(admin,{action:'edit',id,name:'Barista Uji',email:'admin@manu.demo'})).status,409);
+  assert.equal((await action(admin,{action:'edit',id:(await profile(admin)).data.id,name:'A',email:'admin2@example.com'})).status,404);
+  let token=(await login('uji@example.com','BaristaUji123!')).data.token;
+  assert.equal((await action(admin,{action:'edit',id,name:'Budi Barista',email:'uji-baru@example.com'})).status,200);
+  assert.equal((await profile(token)).status,401);
+  assert.equal((await login('uji@example.com','BaristaUji123!')).status,401);
+  token=(await login('uji-baru@example.com','BaristaUji123!')).data.token;
+  assert.equal((await profile(token)).data.name,'Budi Barista');
+  assert.equal((await action(admin,{action:'password',id,password:'short'})).status,400);
+  assert.equal((await action(admin,{action:'password',id,password:'PasswordBaru456!'})).status,200);
+  assert.equal((await profile(token)).status,401);
+  assert.equal((await login('uji-baru@example.com','BaristaUji123!')).status,401);
+  token=(await login('uji-baru@example.com','PasswordBaru456!')).data.token;
+  const secondToken=(await login('uji-baru@example.com','PasswordBaru456!')).data.token;
+  assert.equal((await action(admin,{action:'set-active',id,active:'false'})).status,400);
+  assert.equal((await action(admin,{action:'set-active',id,active:false})).status,200);
+  assert.equal((await profile(token)).status,401);
+  assert.equal((await profile(secondToken)).status,401);
+  assert.equal((await login('uji-baru@example.com','PasswordBaru456!')).status,403);
+  await stop();await start();
+  assert.equal((await action(admin,{action:'list'})).data.users.find(u=>u.id===id).active,false);
+  assert.equal((await login('uji-baru@example.com','PasswordBaru456!')).status,403);
+  assert.equal((await action(admin,{action:'set-active',id,active:true})).status,200);
+  assert.equal((await profile(token)).status,401);
+  assert.equal((await login('uji-baru@example.com','PasswordBaru456!')).status,200);
+  assert.equal((await action(admin,{action:'delete',id})).status,409);
+  const stored=JSON.parse(fs.readFileSync(dbFile,'utf8')).users.find(u=>u.id===id);
+  assert.equal(stored.name,'Budi Barista');assert.equal(stored.active,true);assert.ok(stored.password_hash);assert.ok(!JSON.stringify(stored).includes('PasswordBaru456!'));
+  assert.equal((await action(admin,{action:'set-active',id,active:false})).status,200);
+  assert.equal((await action(admin,{action:'delete',id})).status,200);
+  assert.equal((await action(admin,{action:'list'})).data.users.some(u=>u.id===id),false);
+ }finally{if(server)await stop();fs.rmSync(dir,{recursive:true,force:true})}
+});

@@ -1,0 +1,25 @@
+{
+  "id": "/",
+  "name": "manu coffee",
+  "short_name": "manu coffee",
+  "description": "Pesan kopi dan pastry favoritmu dari manu coffee.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#fbf8f6",
+  "theme_color": "#a33323",
+  "icons": [
+    {
+      "src": "/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    }
+  ]
+}

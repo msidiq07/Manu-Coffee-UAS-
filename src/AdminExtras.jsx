@@ -1,0 +1,85 @@
+import React,{useEffect,useState,useMemo} from 'react';
+import QRCode from 'qrcode';
+import {BarChart3,CalendarDays,ChevronLeft,ChevronRight,Download,Wallet,Receipt,ShoppingBag,TrendingUp,Clock3,Search,Table2,QrCode,Plus,Power,ImagePlus,CheckCircle2} from 'lucide-react';
+import {db} from './backend';
+import {dateKey,displayDate,displayTimestamp,shiftPeriod,salesReport} from './salesReport';
+
+const money=n=>'Rp '+Number(n).toLocaleString('id-ID');
+const compact=n=>new Intl.NumberFormat('id-ID',{notation:'compact',maximumFractionDigits:1}).format(n);
+const paymentLabel=m=>m==='qris'?'QRIS':m==='cash'?'Bayar di kasir':m==='transfer'?'Transfer bank':'Lainnya';
+const statusLabel=s=>({paid:'Lunas',pending:'Menunggu',failed:'Gagal'})[s]||s;
+const orderStatus=s=>({new:'Baru',preparing:'Diproses',ready:'Siap',completed:'Selesai'})[s]||s;
+export async function uploadPhoto(file){if(!file||!['image/jpeg','image/png','image/webp'].includes(file.type)||file.size>600000)throw Error('Pilih JPG, PNG atau WebP maksimal 600 KB');return await new Promise((resolve,reject)=>{const r=new FileReader();r.onload=()=>resolve(r.result);r.onerror=reject;r.readAsDataURL(file)})}
+function download(content,filename,type='text/csv;charset=utf-8'){const url=URL.createObjectURL(new Blob([content],{type}));const a=document.createElement('a');a.href=url;a.download=filename;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000)}
+// Quote CSV fields and neutralize spreadsheet formula prefixes in user-supplied text.
+const csvCell=v=>{let s=String(v??'');if(/^[=+\-@\t\r]/.test(s))s="'"+s;return '"'+s.replaceAll('"','""')+'"'};
+function Stat({icon:Icon,label,value,detail}){return <div className="report-stat"><div className="report-stat-icon"><Icon size={20}/></div><span>{label}</span><strong>{value}</strong>{detail&&<small>{detail}</small>}</div>}
+function SalesChart({report,mode}){
+ const [selected,S]=useState(null);
+ const selection=report.bins.find(b=>b.key===selected)||report.bins.reduce((a,b)=>b.revenue>a.revenue?b:a,report.bins[0]);
+ const max=Math.max(0,...report.bins.map(b=>b.revenue));
+ const step=max?Math.pow(10,Math.floor(Math.log10(max/4))):10000;
+ const ceiling=Math.max(step,Math.ceil(max/(step*4))*step*4);
+ const labels=[ceiling,ceiling*.75,ceiling*.5,ceiling*.25,0];
+ return <section className="report-panel sales-chart">
+  <div className="report-panel-heading"><div><h3>Grafik penjualan</h3><p>{mode==='day'?'Omzet per jam':mode==='week'?'Omzet per hari dalam minggu':'Omzet per tanggal dalam bulan'} · WIB</p></div><div className="chart-legend"><i/> Omzet lunas</div></div>
+  <div className="chart-selected"><span>{selection?.detail||'Tidak ada data'}</span><strong>{money(selection?.revenue||0)}</strong><small>{selection?.count||0} transaksi lunas</small></div>
+  <div className="chart-frame">
+   <div className="chart-yaxis">{labels.map((v,i)=><span key={i}>{v?compact(Math.round(v)):'0'}</span>)}</div>
+   <div className="chart-scroll"><div className="chart-content" style={{minWidth:report.bins.length>12?report.bins.length*31:0}}>
+    <div className="chart-gridlines">{labels.map((_,i)=><i key={i}/>)}</div>
+    <div className="chart-bars" style={{gridTemplateColumns:'repeat('+report.bins.length+',minmax(0,1fr))'}}>{report.bins.map((b,i)=><button key={b.key} className={'chart-slot '+(selection?.key===b.key?'selected':'')} aria-label={b.detail+', '+money(b.revenue)+', '+b.count+' transaksi'} title={b.detail+' · '+money(b.revenue)} onClick={()=>S(b.key)}><span className="chart-bar-track"><i style={{height:b.revenue?Math.max(2,100*b.revenue/ceiling)+'%':'2px',opacity:b.revenue?1:.16}}/></span><span className="chart-xlabel">{mode==='day'&&i%3!==0?'':b.label}</span></button>)}</div>
+   </div></div>
+  </div>
+  {!report.revenue&&<p className="report-muted">Belum ada pembayaran lunas pada periode ini.</p>}
+ </section>
+}
+function Breakdown({title,rows,total}){return <section className="report-panel"><div className="report-panel-heading"><div><h3>{title}</h3><p>Transaksi lunas pada periode terpilih</p></div></div><div className="breakdown-list">{rows.map(r=><div key={r.label} className="breakdown-row"><div><b>{r.label}</b><small>{r.count} transaksi</small></div><strong>{money(r.revenue)}</strong><div className="breakdown-meter"><i style={{width:(total?100*r.revenue/total:0)+'%'}}/></div></div>)}</div></section>}
+function Report({orders}){
+ const [mode,M]=useState('week'),[date,D]=useState(()=>dateKey(new Date())),[query,Q]=useState(''),[filter,F]=useState('all'),[page,P]=useState(1);
+ const report=useMemo(()=>salesReport(orders,mode,date),[orders,mode,date]);
+ const filtered=report.transactions.filter(o=>(filter==='all'||o.payment_status===filter)&&('#'+o.order_number+' '+o.customer+' '+o.order_type+' '+(o.table_no||'')+' '+(o.order_items||[]).map(i=>i.name).join(' ')).toLowerCase().includes(query.toLowerCase().trim()));
+ const pages=Math.max(1,Math.ceil(filtered.length/12)),current=Math.min(page,pages);
+ useEffect(()=>P(1),[mode,date,query,filter]);
+ const move=delta=>D(d=>shiftPeriod(mode,d,delta));
+ const exportCsv=()=>{const rows=[['Nomor pesanan','Tanggal pesan WIB','Tanggal lunas WIB','Pelanggan','Jenis pesanan','Meja','Metode bayar','Status bayar','Status pesanan','Item','Jumlah item','Total (Rp)'],...filtered.map(o=>[o.order_number,displayTimestamp(o.created_at),displayTimestamp(o.paid_at),o.customer,o.order_type,o.table_no||'',paymentLabel(o.payment_method),statusLabel(o.payment_status),orderStatus(o.status),(o.order_items||[]).map(i=>i.qty+'x '+i.name).join('; '),(o.order_items||[]).reduce((s,i)=>s+Number(i.qty),0),o.total])];download('\uFEFF'+rows.map(r=>r.map(csvCell).join(',')).join('\r\n'),'manu-laporan-'+report.start+'-sd-'+report.end+'.csv')};
+ return <>
+  <div className="report-heading"><div><h2>Laporan penjualan</h2><p>Pantau transaksi dan performa penjualan kedai.</p></div><button className="report-action primary" onClick={exportCsv} disabled={!filtered.length}><Download size={17}/> Ekspor CSV</button></div>
+  <div className="report-filter report-panel">
+   <div className="report-period" role="group" aria-label="Periode laporan">{[['day','Harian'],['week','Mingguan'],['month','Bulanan']].map(([id,label])=><button key={id} className={mode===id?'selected':''} aria-pressed={mode===id} onClick={()=>M(id)}>{label}</button>)}</div>
+   <div className="date-controls"><button className="report-action icon-only" aria-label="Periode sebelumnya" onClick={()=>move(-1)}><ChevronLeft size={19}/></button><label className="date-field"><CalendarDays size={17}/><input aria-label="Pilih tanggal laporan" type="date" value={date} onChange={e=>{if(e.target.value)D(e.target.value)}}/></label><button className="report-action icon-only" aria-label="Periode berikutnya" onClick={()=>move(1)}><ChevronRight size={19}/></button><button className="report-action" onClick={()=>D(dateKey(new Date()))}>Hari ini</button></div>
+   <div className="report-range"><strong>{report.label}</strong><small>Asia/Jakarta (WIB)</small></div>
+  </div>
+  <div className="report-stats"><Stat icon={Wallet} label="Omzet lunas" value={money(report.revenue)}/><Stat icon={Receipt} label="Transaksi lunas" value={report.paid.length} detail="Pembayaran terkonfirmasi"/><Stat icon={ShoppingBag} label="Item terjual" value={report.units}/><Stat icon={TrendingUp} label="Rata-rata transaksi" value={money(report.average)}/><Stat icon={Clock3} label="Belum dibayar" value={money(report.pendingAmount)} detail={report.pending.length+' pesanan pending'}/></div>
+  <SalesChart report={report} mode={mode}/>
+  <div className="report-split"><Breakdown title="Metode pembayaran" rows={report.methods} total={report.revenue}/><Breakdown title="Jenis pesanan" rows={report.types} total={report.revenue}/></div>
+  <section className="report-panel"><div className="report-panel-heading"><div><h3>Produk terlaris</h3><p>Peringkat berdasarkan jumlah item terjual</p></div><span className="report-muted">{report.products.length} produk</span></div><div className="report-table-scroll"><table className="report-table"><thead><tr><th>Produk</th><th className="numeric">Terjual</th><th className="numeric">Omzet item</th></tr></thead><tbody>{report.products.slice(0,10).map((p,i)=><tr key={p.name}><td><span className="rank-number">{i+1}</span>{p.name}</td><td className="numeric">{p.qty}</td><td className="numeric">{money(p.revenue)}</td></tr>)}</tbody></table>{!report.products.length&&<p className="report-empty">Belum ada produk terjual pada periode ini.</p>}</div></section>
+  <section className="report-panel"><div className="report-panel-heading"><div><h3>Rincian transaksi</h3><p>Lunas berdasarkan tanggal pembayaran; pending/gagal berdasarkan tanggal pesanan.</p></div><span className="report-muted">{filtered.length} transaksi</span></div>
+   <div className="transaction-tools"><label className="report-search"><Search size={17}/><input aria-label="Cari transaksi" placeholder="Cari nomor, nama atau produk..." value={query} onChange={e=>Q(e.target.value)}/></label><select aria-label="Filter status pembayaran" value={filter} onChange={e=>F(e.target.value)}><option value="all">Semua status</option><option value="paid">Lunas</option><option value="pending">Menunggu bayar</option><option value="failed">Gagal</option></select></div>
+   <div className="report-table-scroll"><table className="report-table transactions"><thead><tr><th>No.</th><th>Tanggal pesanan</th><th>Tanggal lunas</th><th>Pelanggan</th><th>Pesanan</th><th>Pembayaran</th><th>Status</th><th className="numeric">Total</th></tr></thead><tbody>{filtered.slice((current-1)*12,current*12).map(o=><tr key={o.id}><td><b>#{o.order_number??'—'}</b></td><td>{displayTimestamp(o.created_at)}</td><td>{displayTimestamp(o.paid_at)}</td><td>{o.customer}</td><td>{o.order_type}{o.table_no?' · Meja '+o.table_no:''}<small>{(o.order_items||[]).map(i=>i.qty+'× '+i.name).join(', ')}</small></td><td>{paymentLabel(o.payment_method)}</td><td><span className={'report-status '+o.payment_status}>{statusLabel(o.payment_status)}</span><small>{orderStatus(o.status)}</small></td><td className="numeric"><b>{money(o.total)}</b></td></tr>)}</tbody></table>{!filtered.length&&<p className="report-empty">Tidak ada transaksi yang sesuai.</p>}</div>{pages>1&&<div className="report-pagination"><button className="report-action" disabled={current===1} onClick={()=>P(current-1)}>Sebelumnya</button><span>{current} / {pages}</span><button className="report-action" disabled={current===pages} onClick={()=>P(current+1)}>Berikutnya</button></div>}
+  </section>
+  <p className="report-footnote">Omzet dihitung dari pembayaran yang dikonfirmasi lunas, bukan laba bersih. Ekspor CSV mengikuti filter transaksi. {report.undatedPaid>0&&report.undatedPaid+' transaksi lunas lama tanpa tanggal pembayaran tidak disertakan.'}</p>
+ </>
+}
+function Tables(){
+ const [tables,T]=useState([]),[number,N]=useState(''),[err,E]=useState(''),[busy,B]=useState(false),[query,Q]=useState(''),[filter,F]=useState('all'),[qr,S]=useState(null),[origin,O]=useState(location.origin);
+ const load=async()=>{const {data,error}=await db.from('tables').select('*').order('number');if(error)E(error.message);else T(data)};
+ useEffect(()=>{load()},[]);
+ const run=async request=>{if(busy)return false;B(true);E('');try{const {error}=await request;if(error)throw error;await load();return true}catch(e){E(e.message);return false}finally{B(false)}};
+ const generate=async t=>{E('');try{const url=new URL(origin.trim());if(!['http:','https:'].includes(url.protocol))throw Error('Alamat server harus HTTP atau HTTPS.');const link=url.origin+'/?table='+encodeURIComponent(t.number);S({number:t.number,link,image:await QRCode.toDataURL(link,{width:320,margin:3})})}catch(e){E(e.message)}};
+ const filtered=tables.filter(t=>String(t.number).toLowerCase().includes(query.toLowerCase().trim())&&(filter==='all'||(filter==='active'?t.active:!t.active)));
+ return <><div className="report-heading"><div><h2>Manajemen meja</h2><p>Atur nomor meja dan kode QR untuk pemesanan.</p></div></div>
+ <div className="table-stats"><Stat icon={Table2} label="Total meja" value={tables.length}/><Stat icon={CheckCircle2} label="Meja aktif" value={tables.filter(t=>t.active).length}/><Stat icon={Power} label="Meja nonaktif" value={tables.filter(t=>!t.active).length}/></div>
+ <div className="table-management-layout"><section className="report-panel"><div className="report-panel-heading"><div><h3>Daftar meja</h3><p>Meja nonaktif tidak tersedia saat pelanggan memesan.</p></div></div><form className="table-add-form" onSubmit={async e=>{e.preventDefault();if(await run(db.from('tables').insert({number:number.trim()})))N('')}}><input aria-label="Nomor meja baru" placeholder="Nomor meja baru" value={number} onChange={e=>N(e.target.value)} required maxLength={20}/><button className="report-action primary" disabled={busy}><Plus size={17}/> Tambah meja</button></form><div className="transaction-tools"><label className="report-search"><Search size={17}/><input aria-label="Cari meja" placeholder="Cari nomor meja..." value={query} onChange={e=>Q(e.target.value)}/></label><select aria-label="Status meja" value={filter} onChange={e=>F(e.target.value)}><option value="all">Semua meja</option><option value="active">Aktif</option><option value="inactive">Nonaktif</option></select></div><div className="table-card-grid">{filtered.map(t=><article className="table-card" key={t.number}><div className="table-card-top"><Table2 size={23}/><span className={'report-status '+(t.active?'paid':'pending')}>{t.active?'Aktif':'Nonaktif'}</span></div><h3>Meja {t.number}</h3><button className="report-action" disabled={!t.active} onClick={()=>generate(t)}><QrCode size={16}/> Lihat QR</button><button className="report-action" disabled={busy} onClick={async()=>{if(await run(db.from('tables').update({active:!t.active}).eq('number',t.number))&&qr?.number===t.number)S(null)}}><Power size={15}/>{t.active?'Nonaktifkan':'Aktifkan'}</button></article>)}</div>{!filtered.length&&<p className="report-empty">Tidak ada meja yang sesuai.</p>}</section>
+ <aside className="report-panel table-qr"><div className="report-panel-heading"><div><h3>QR pemesanan</h3><p>Unduh kode QR untuk ditempel di meja.</p></div></div><label>Alamat server<input type="url" value={origin} onChange={e=>{O(e.target.value);S(null)}}/></label><p className="report-muted">Untuk HP, gunakan alamat IP server pada Wi-Fi yang sama, bukan localhost.</p>{qr?<><div className="qr-preview"><img src={qr.image} alt={'QR Meja '+qr.number}/><strong>Meja {qr.number}</strong></div><a className="report-action primary" href={qr.image} download={'manu-meja-'+qr.number+'.png'}><Download size={17}/> Unduh QR</a><p className="qr-link">{qr.link}</p></>:<div className="qr-empty"><QrCode size={45}/><p>Pilih meja aktif untuk membuat QR.</p></div>}</aside></div>{err&&<p className="report-error" role="alert">{err}</p>}</>
+}
+function StorePhoto(){
+ const [saved,S]=useState(null),[preview,P]=useState(null),[err,E]=useState(''),[notice,N]=useState(''),[busy,B]=useState(false);
+ useEffect(()=>{db.from('store_settings').select('*').eq('id',1).single().then(({data,error})=>error?E(error.message):S(data?.photo_url||null))},[]);
+ const save=async()=>{if(!preview||busy)return;B(true);E('');N('');try{const {error}=await db.from('store_settings').update({photo_url:preview}).eq('id',1);if(error)throw error;S(preview);P(null);N('Foto kedai berhasil disimpan.')}catch(e){E(e.message)}finally{B(false)}};
+ return <><div className="report-heading"><div><h2>Foto kedai</h2><p>Kelola foto yang tampil pada halaman pelanggan.</p></div></div><section className="report-panel store-photo-panel"><div className="store-photo-preview">{preview||saved?<img src={preview||saved} alt="Foto kedai"/>:<><ImagePlus size={46}/><span>Belum ada foto kedai</span></>}</div><label>Unggah foto<input type="file" accept="image/png,image/jpeg,image/webp" disabled={busy} onChange={async e=>{const file=e.target.files?.[0];if(!file)return;E('');N('');try{P(await uploadPhoto(file))}catch(x){E(x.message)}}}/></label><p className="report-muted">JPG, PNG, WebP · maksimal 600 KB</p><div className="store-photo-actions"><button className="report-action primary" disabled={!preview||busy} onClick={save}>Simpan foto</button>{preview&&<button className="report-action" onClick={()=>P(null)}>Batal</button>}</div>{err&&<p className="report-error" role="alert">{err}</p>}{notice&&<p className="report-success" role="status">{notice}</p>}</section></>
+}
+export default function AdminExtras({orders}){
+ const [tab,T]=useState('report');
+ return <section className="admin-reports"><div className="report-subtabs" aria-label="Laporan dan meja">{[['report','Laporan penjualan',BarChart3],['tables','Meja & QR',Table2],['photo','Foto kedai',ImagePlus]].map(([id,label,Icon])=><button className={tab===id?'selected':''} key={id} aria-pressed={tab===id} onClick={()=>T(id)}><Icon size={17}/> {label}</button>)}</div>{tab==='report'?<Report orders={orders}/>:tab==='tables'?<Tables/>:<StorePhoto/>}</section>
+}
